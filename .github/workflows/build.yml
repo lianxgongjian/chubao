@@ -1,0 +1,82 @@
+name: build
+
+# 手动触发：由机器人调用 REST API /actions/workflows/build.yml/dispatches 触发
+# 注意：这个文件必须存在于默认分支上，workflow_dispatch 才能被调用
+on:
+  workflow_dispatch:
+    inputs:
+      sleep_seconds:
+        description: "模拟构建耗时（秒），默认 30；测取消时可用 120"
+        required: false
+        default: "30"
+        type: string
+      simulate_failure:
+        description: "是否模拟构建失败"
+        required: false
+        default: false
+        type: boolean
+      note:
+        description: "备注（写进产物里）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show build info
+        env:
+          NOTE: ${{ inputs.note }}
+        run: |
+          echo "branch     : ${GITHUB_REF_NAME}"
+          echo "sha        : ${GITHUB_SHA}"
+          echo "actor      : ${GITHUB_ACTOR}"
+          echo "run_id     : ${GITHUB_RUN_ID}"
+          echo "note       : ${NOTE}"
+          echo "--- last commit ---"
+          git log -1 --oneline
+
+      - name: Simulate build
+        env:
+          SLEEP_SECONDS: ${{ inputs.sleep_seconds }}
+        run: |
+          if ! [[ "${SLEEP_SECONDS}" =~ ^[0-9]+$ ]]; then
+            echo "sleep_seconds 必须是整数，收到: ${SLEEP_SECONDS}"
+            exit 1
+          fi
+          echo "模拟构建 ${SLEEP_SECONDS} 秒..."
+          sleep "${SLEEP_SECONDS}"
+
+      - name: Create fake package
+        env:
+          NOTE: ${{ inputs.note }}
+        run: |
+          mkdir -p dist
+          {
+            echo "fake package"
+            echo "branch: ${GITHUB_REF_NAME}"
+            echo "sha: ${GITHUB_SHA}"
+            echo "run_id: ${GITHUB_RUN_ID}"
+            echo "note: ${NOTE}"
+            date -u +"%Y-%m-%dT%H:%M:%SZ"
+          } > dist/package.txt
+          echo "产物内容:"; cat dist/package.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-package-${{ github.run_id }}
+          path: dist/
+
+      - name: Simulate failure (optional)
+        if: ${{ inputs.simulate_failure }}
+        run: |
+          echo "按输入要求模拟失败"
+          exit 1
