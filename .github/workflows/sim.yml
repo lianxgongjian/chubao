@@ -1,0 +1,155 @@
+name: sim
+
+# 仿真对比工作流（mock pncops / JIRA / ES）：
+#   1. resolve：用 git merge-base 找 base/compare 的分叉点
+#   2. compile：matrix 并行编译 base、compare 双包
+#   3. simulate：逐场景创建仿真/对比任务，生成 worse case 报告 artifact
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "base 分支"
+        required: true
+        default: "main"
+        type: string
+      compare_ref:
+        description: "compare 分支"
+        required: true
+        default: "main"
+        type: string
+      scenario_count:
+        description: "仿真场景数（mock）"
+        required: false
+        default: "8"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      fork_point: ${{ steps.fork.outputs.fork_point }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find fork point (merge-base)
+        id: fork
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+          COMPARE_REF: ${{ inputs.compare_ref }}
+        run: |
+          git fetch origin "${BASE_REF}" --depth=50 || true
+          git fetch origin "${COMPARE_REF}" --depth=50 || true
+          fp=$(git merge-base "origin/${BASE_REF}" "origin/${COMPARE_REF}" || true)
+          echo "fork_point=${fp}" >> "$GITHUB_OUTPUT"
+          echo "base=${BASE_REF} compare=${COMPARE_REF} fork_point=${fp}"
+
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            ref: ${{ inputs.base_ref }}
+          - name: compare
+            ref: ${{ inputs.compare_ref }}
+    steps:
+      - name: Checkout ${{ matrix.name }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+
+      - name: Compile ${{ matrix.name }} package
+        env:
+          TARGET: ${{ matrix.name }}
+          REF: ${{ matrix.ref }}
+        run: |
+          echo "编译 ${TARGET} 包，分支=${REF}，commit=$(git rev-parse --short HEAD)"
+          sleep 5
+          mkdir -p dist
+          echo "package target=${TARGET} ref=${REF} sha=$(git rev-parse --short HEAD) run=${GITHUB_RUN_ID}" > "dist/package-${TARGET}.txt"
+
+      - name: Upload ${{ matrix.name }} package
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/
+
+  simulate:
+    runs-on: ubuntu-latest
+    needs: [resolve, compile]
+    steps:
+      - name: Download base package
+        uses: actions/download-artifact@v4
+        with:
+          name: package-base
+          path: pkgs/base
+
+      - name: Download compare package
+        uses: actions/download-artifact@v4
+        with:
+          name: package-compare
+          path: pkgs/compare
+
+      - name: Run scenario simulations and compare (mock pncops/JIRA/ES)
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+          COMPARE_REF: ${{ inputs.compare_ref }}
+          FORK_POINT: ${{ needs.resolve.outputs.fork_point }}
+          SCENARIO_COUNT: ${{ inputs.scenario_count }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          base = os.environ["BASE_REF"]
+          compare = os.environ["COMPARE_REF"]
+          fork = os.environ.get("FORK_POINT", "")
+          n = int(os.environ.get("SCENARIO_COUNT", "8"))
+          names = ["cut_in_001", "lane_change_017", "crossing_204", "follow_010",
+                   "merge_033", "parking_051", "overtake_071", "uturn_088"]
+          failed = {"cut_in_001": "纵向距离不足 0.3m",
+                    "lane_change_017": "横向加速度超限",
+                    "crossing_204": "制动响应延迟"}
+          cases = []
+          for i in range(n):
+              name = names[i % len(names)]
+              time.sleep(0.5)
+              print(f"[mock-pncops] 创建仿真任务 {name} base={base} compare={compare}")
+              ok = name not in failed
+              cases.append({"case": name, "status": "pass" if ok else "fail",
+                            "reason": failed.get(name, "")})
+          passed = sum(1 for c in cases if c["status"] == "pass")
+          report = {
+              "base": base, "compare": compare, "fork_point": fork,
+              "summary": {"total_cases": n, "passed": passed, "failed": n - passed,
+                          "pass_rate": round(passed / n, 3)},
+              "worse_cases": [c for c in cases if c["status"] == "fail"],
+          }
+          with open("report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+          lines = ["# 仿真对比报告 (worse case)", "",
+                   f"- base: `{base}`", f"- compare: `{compare}`",
+                   f"- fork_point: `{fork}`", "", "## 汇总",
+                   f"- 总场景: {n}", f"- 通过: {passed}",
+                   f"- 失败: {n - passed}", f"- 通过率: {passed / n:.1%}",
+                   "", "## Worse cases"]
+          for c in report["worse_cases"]:
+              lines.append(f"- `{c['case']}`: {c['reason']}")
+          with open("worse_case_report.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          print(json.dumps(report["summary"], ensure_ascii=False))
+          PY
+
+      - name: Upload simulation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-report
+          path: |
+            report.json
+            worse_case_report.md
