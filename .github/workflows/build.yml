@@ -5,6 +5,16 @@ name: build
 on:
   workflow_dispatch:
     inputs:
+      car_model:
+        description: "车型"
+        required: false
+        default: "astra2"
+        type: string
+      build_type:
+        description: "构建类型"
+        required: false
+        default: "release"
+        type: string
       sleep_seconds:
         description: "模拟构建耗时（秒），默认 30；测取消时可用 120"
         required: false
@@ -34,11 +44,15 @@ jobs:
       - name: Show build info
         env:
           NOTE: ${{ inputs.note }}
+          CAR_MODEL: ${{ inputs.car_model }}
+          BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           echo "branch     : ${GITHUB_REF_NAME}"
           echo "sha        : ${GITHUB_SHA}"
           echo "actor      : ${GITHUB_ACTOR}"
           echo "run_id     : ${GITHUB_RUN_ID}"
+          echo "car_model  : ${CAR_MODEL}"
+          echo "build_type : ${BUILD_TYPE}"
           echo "note       : ${NOTE}"
           echo "--- last commit ---"
           git log -1 --oneline
@@ -57,6 +71,8 @@ jobs:
       - name: Create fake package
         env:
           NOTE: ${{ inputs.note }}
+          CAR_MODEL: ${{ inputs.car_model }}
+          BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           mkdir -p dist
           {
@@ -64,6 +80,8 @@ jobs:
             echo "branch: ${GITHUB_REF_NAME}"
             echo "sha: ${GITHUB_SHA}"
             echo "run_id: ${GITHUB_RUN_ID}"
+            echo "car_model: ${CAR_MODEL}"
+            echo "build_type: ${BUILD_TYPE}"
             echo "note: ${NOTE}"
             date -u +"%Y-%m-%dT%H:%M:%SZ"
           } > dist/package.txt
